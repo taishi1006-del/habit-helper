@@ -567,3 +567,57 @@ SMTP-01は、本人からCustom SMTP有効・`smtp.gmail.com:587` 保存済み�
 パスワード再設定の実メール受信・新パスワードでの再ログイン、Bアカウント、A/Bの架空データ分離、画面/API/JSONの本人限定表示、iPhone/Safari・Android/Chromeの実機操作、連絡窓口の確定は未確認。今回の確認済みアカウントはA候補として継続利用できるが、A/B分離の合格にはBの別UIDと両者の本人取得が必要。
 
 新版の公開許可後に、本人が受信箱・両実機・連絡窓口の決定を一度に行えるよう、操作順を [PILOT_GUIDE.md 第8-23節](PILOT_GUIDE.md#pilot-actual-mail-dec13) にまとめた。本人が扱う秘密情報はメールアドレス、パスワード、確認/回復リンク、JSONであり、記録・共有しない。少人数配布は、少なくとも新版の公開後チェック、再設定、A/B、両実機、窓口が完了するまで不可とする。
+
+<a id="pilot-production-dec13-results"></a>
+
+## 2026-12-13：本番反映、匿名API確認、本人取得の接続エラー
+
+**少人数配布は不可。24チェックは成功8、失敗1、保留15。** 第8-23節の23ファイルを再照合し、commit・main push・Vercel Production反映まで実施した。
+
+### 公開対象と配信commit
+
+| 項目 | 結果 |
+| --- | --- |
+| 公開対象 | 第8-13節の23ファイルと完全一致。想定外の追加・欠落なし |
+| commit | `11a1828d02870d7a446c3ebf3f6aae9ac6ab435d` / `feat: prepare Habit Helper for private testing` |
+| push | GitHub `taishi1006-del/habit-helper` の `main` へ成功 |
+| Vercel | Deployment `6n6ANjG7fE6isfXYuDaLzqBR9JYo`、Ready / Production / Current、Source `main`、commit `11a1828` |
+| 環境変数 | `SUPABASE_URL` と `SUPABASE_PUBLISHABLE_KEY` のProduction存在と更新表示だけを確認。値は非表示・非記録 |
+
+### 公開後HTTP
+
+| URL | 結果 |
+| --- | --- |
+| `/` | HTTP 200、`text/html` |
+| `/manifest.webmanifest` | HTTP 200、`application/manifest+json` |
+| 未ログイン `/api/data` | HTTP 401、JSON |
+| 未ログイン `/api/export` | HTTP 401、JSON |
+
+`/api/export` は旧版の404から、新版で未認証401になったためENV-03を成功へ更新した。レスポンス本文や個人データは記録していない。
+
+### ログイン済みAの取得結果
+
+既存Aセッションで公開ページを再読み込みしたところ、ログイン状態は維持されたが、アプリ画面に「APIサーバーからSupabaseへ接続できません。APIサーバーのネットワーク接続とSupabase URLを確認してください。」と表示された。本人の習慣・記録・メモは読み取らず、値・JWT・レスポンス本文を記録していない。
+
+これはVercel FunctionsからSupabase Auth/DBへ接続できたことを示さないため、ENV-02は保留。Production変数が存在することだけで、接続先・キーの一致を成功扱いにしない。設定変更、値の表示、再保存、再デプロイは行っていない。
+
+### 24チェック更新
+
+| 区分 | 成功 | 失敗 | 保留 |
+| --- | ---: | ---: | ---: |
+| 公開環境 | 2（ENV-01、ENV-03） | 1（ENV-02） | 0 |
+| Supabase SMTP | 2 | 0 | 1 |
+| Redirect | 1 | 0 | 2 |
+| 実メール | 3 | 0 | 0 |
+| 実ユーザーA/B | 0 | 0 | 5 |
+| スマホ実機 | 0 | 0 | 4 |
+| フィードバック | 0 | 0 | 3 |
+| **合計** | **8** | **1** | **15** |
+
+失敗1件はSMTP-01の過去履歴ではなく、SMTP-01は第8-23節で成功へ更新済み。今回の実効接続エラーはENV-02の失敗として記録した。接続先・キーの不一致、Vercel Functionsの外部接続、または別の実行時要因のどれかは未特定であり、値を表示・推測・変更していない。
+
+### 本人テストの残り
+
+Aは継続利用可能な既存テストアカウントだが、本人取得が成功するまでA/B判定には進めない。接続が解消した後、Bの別アドレス登録・確認、A/Bの架空データ保存、画面/API/JSONの本人限定表示、ログアウト切替、Aの再設定メールと新パスワード再ログイン、iPhone/Safari・Android/Chromeの実機操作、連絡窓口の確定を一括で実施する。手順と成功条件は [PILOT_GUIDE.md 第8-24節](PILOT_GUIDE.md#pilot-production-dec13) にまとめた。
+
+この段階では、匿名API・配信commitの確認は完了したが、本人データ取得に失敗したため、友達・家族への少人数配布は不可。次の必要操作は、Productionの2変数の接続先・Publishableキーを本人が手元で照合し、値を共有せず接続エラーの原因を特定すること。修正や再保存が必要なら、対象と内容を先に確定してから行う。
