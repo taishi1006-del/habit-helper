@@ -6,8 +6,8 @@ export default async function handler(req: any, res: any) {
     const filter = userFilter(user.id)
 
     if (req.method === 'DELETE') {
-      const recordsResponse = await dbRequest(`habit_records?${filter}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }, user.accessToken)
-      if (!recordsResponse.ok) throw new Error('達成記録のリセットに失敗しました')
+      // Existing composite owner FK cascades to records/memos. One DELETE avoids
+      // deleting records first and leaving a partially reset account on failure.
       const habitsResponse = await dbRequest(`habits?${filter}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }, user.accessToken)
       if (!habitsResponse.ok) throw new Error('データのリセットに失敗しました')
       return res.status(204).end()

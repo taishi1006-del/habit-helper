@@ -1,5 +1,41 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
 
+/* Small-pilot controls: keep the existing palette and layout. */
+.auth-switch { min-height: 44px; }
+.auth-card .auth-switch { font-size: 14px; }
+.auth-card .auth-field input { font-size: 16px; }
+.settings-card .settings-row > div { min-width: 0; }
+.settings-card .settings-row strong { font-size: 14px; }
+.settings-card .settings-row span { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.settings-card .name-input, .settings-card .goal-input { min-height: 44px; font-size: 16px; }
+.settings-card button, .settings-card .button { min-height: 44px; }
+.settings-card .button, .settings-danger .reset-button { font-size: 14px; }
+.settings-card button:disabled { opacity: .55; cursor: default; box-shadow: none; }
+.settings-row > .goal-control { display: flex; align-items: center; }
+.settings-help, .settings-error, .settings-message, .settings-danger p { font-size: 13px; line-height: 1.7; }
+.settings-help { margin: 13px 0; color: #687277; }
+.settings-error { color: #a23e39; }
+.settings-message { color: #397557; }
+.settings-save { display: flex; justify-content: flex-end; padding-bottom: 18px; border-bottom: 1px solid #edf0ec; }
+.settings-danger { margin-top: 20px; padding: 14px; border: 1px solid #f1d9d4; border-radius: 12px; }
+.settings-danger p { margin: 0; color: #825c57; }
+.settings-danger .reset-button { margin-top: 10px; }
+.settings-card .notification-note { font-size: 13px; color: #687277; }
+.settings-row .button { flex-shrink: 0; text-decoration: none; text-align: center; }
+.data-dialog { width: min(650px, calc(100vw - 32px)); max-height: 82dvh; padding: 24px; overflow-y: auto; overflow-wrap: anywhere; border: 1px solid #e2e7e2; border-radius: 20px; background: white; color: #4f5b5e; font-size: 14px; line-height: 1.75; box-shadow: 0 24px 65px rgba(64,58,157,.2); }
+.data-dialog::backdrop { background: rgba(35,33,59,.35); }
+.data-dialog h2 { color: #1f2933; font-size: 22px; }
+.data-dialog dt { margin-top: 18px; font-weight: 700; }
+.data-dialog dd { margin: 7px 0 0; }
+.data-dialog .button { min-height: 44px; margin-top: 14px; font-size: 14px; }
+.getting-started { margin-bottom: 18px; padding: 18px; border: 1px solid #e3e0f8; border-radius: 15px; background: #f5f3ff; color: #59616c; font-size: 14px; line-height: 1.7; }
+.getting-started h3 { margin-bottom: 8px; color: #5750cf; font-size: 16px; }
+.getting-started ol { margin: 0; padding-left: 22px; }
+@media (max-width: 640px) {
+  .settings-row--stack { flex-direction: column; align-items: stretch; }
+  .settings-row--stack .button { white-space: normal; }
+}
+
 :root {
   font-family: 'DM Sans', 'Hiragino Sans', 'Yu Gothic', sans-serif;
   color: #1f2933;

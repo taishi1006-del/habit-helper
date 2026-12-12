@@ -15,6 +15,10 @@ const { default: recordsApi } = await import('../api/records.ts')
 const { default: dataApi } = await import('../api/data.ts')
 const { default: habitsApi } = await import('../api/habits.ts')
 const { default: editApi } = await import('../api/habits/[id].ts')
+const { default: exportApi } = await import('../api/export.ts')
+const { default: profileApi } = await import('../api/profile.ts')
+const { authErrorMessage } = await import('../src/authMessages.ts')
+const { getFeedbackUrl, hasAuthRedirectError, isPasswordRecoveryLocation } = await import('../src/pilot.ts')
 const { habitPayload, isValidDate } = await import('../api/_shared.ts')
 
 const originalFetch = globalThis.fetch
@@ -32,7 +36,7 @@ after(() => {
 })
 
 const invoke = async (handler, { method = 'GET', token = 'token-a', body, query = {} } = {}) => {
-  const response = { code: 200, value: null, status(code) { this.code = code; return this }, json(value) { this.value = value }, end() {} }
+  const response = { code: 200, value: null, headers: {}, setHeader(name, value) { this.headers[name] = value }, status(code) { this.code = code; return this }, json(value) { this.value = value }, end() {} }
   await handler({ method, headers: token ? { authorization: `Bearer ${token}` } : {}, body, query }, response)
   return response
 }
@@ -58,7 +62,15 @@ test('API uses authenticated owner, unique upsert, persistent undo and active-re
     calls.push({ url, method, body, owner })
     const table = url.pathname.split('/').at(-1)
     const match = (row) => ['user_id', 'id', 'habit_id', 'date'].every((key) => !url.searchParams.has(key) || row[key] === url.searchParams.get(key).slice(3))
-    if (table === 'users') return Response.json([{ id: owner, name: 'テスト', daily_goal: 3 }])
+    if (table === 'users') {
+      if (method === 'PATCH') {
+        assert.equal(url.searchParams.get('id'), `eq.${owner}`)
+        assert.equal(body.user_id, undefined)
+        return Response.json([{ id: owner, name: 'テスト', daily_goal: 3, ...body }])
+      }
+      return Response.json([{ id: owner, name: 'テスト', daily_goal: 3 }])
+    }
+    const paginate = (found) => found.slice(Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('offset') ?? 0) + Number(url.searchParams.get('limit') ?? 1000))
     if (table === 'habits') {
       if (method === 'POST') {
         assert.equal(body.user_id, owner)
@@ -69,7 +81,7 @@ test('API uses authenticated owner, unique upsert, persistent undo and active-re
       assert.equal(url.searchParams.get('user_id'), `eq.${owner}`)
       const found = habits.filter(match)
       if (method === 'PATCH') found.forEach((row) => Object.assign(row, body))
-      return Response.json(found)
+      return Response.json(paginate(found))
     }
     assert.equal(table, 'habit_records')
     if (method === 'POST') {
@@ -85,7 +97,7 @@ test('API uses authenticated owner, unique upsert, persistent undo and active-re
     assert.equal(url.searchParams.get('user_id'), `eq.${owner}`)
     const found = rows.filter(match)
     if (method === 'PATCH') found.forEach((row) => Object.assign(row, body))
-    return Response.json(found.filter((row) => !url.searchParams.has('completed') || row.completed === true))
+    return Response.json(paginate(found.filter((row) => !url.searchParams.has('completed') || row.completed === true)))
   }
 
   assert.equal((await invoke(recordsApi, { method: 'POST', token: null, body: {} })).code, 401)
@@ -103,6 +115,28 @@ test('API uses authenticated owner, unique upsert, persistent undo and active-re
   assert.equal(rows.length, 2)
   assert.equal(rows.find((row) => row.date === '2026-10-06').completed, false)
   assert.equal((await invoke(dataApi)).value.records.length, 1)
+  habits[0].access_token = 'never-export-this-token'
+  rows[0].refresh_token = 'never-export-this-refresh-token'
+  const exported = await invoke(exportApi)
+  assert.equal(exported.code, 200)
+  assert.equal(exported.headers['Cache-Control'], 'private, no-store')
+  assert.equal(exported.value.version, 1)
+  assert.equal(exported.value.habits.length, 1)
+  assert.equal(exported.value.records.length, 2)
+  assert.equal(exported.value.records.find((row) => row.completedDate === '2026-10-06').completed, false)
+  assert.equal(exported.value.records.find((row) => row.completedDate === '2026-10-06').note, 'メモを残す')
+  assert.doesNotMatch(JSON.stringify(exported.value), /never-export|access_token|refresh_token|password|他人の習慣/)
+  assert.equal((await invoke(exportApi, { token: 'token-b' })).value.records.length, 0)
+  assert.equal((await invoke(exportApi, { token: null })).code, 401)
+  assert.equal((await invoke(exportApi, { method: 'DELETE' })).code, 405)
+  const profile = await invoke(profileApi, { method: 'PATCH', body: { displayName: ' 新しい名前 ', dailyGoal: 7, user_id: ownerB } })
+  assert.equal(profile.code, 200)
+  assert.equal(profile.value.id, ownerA)
+  assert.equal(profile.value.name, '新しい名前')
+  assert.equal(profile.value.daily_goal, 7)
+  for (const bad of [{ dailyGoal: null }, { dailyGoal: 1.5 }, { dailyGoal: 21 }, { dailyGoal: 0 }, { displayName: '' }, { displayName: '長'.repeat(21) }]) {
+    assert.equal((await invoke(profileApi, { method: 'PATCH', body: bad })).code, 400)
+  }
   await invoke(recordsApi, { method: 'POST', body: { habitId: habitA, completedDate: '2026-10-06' } })
   assert.equal(rows.length, 2)
   assert.equal((await invoke(dataApi, { token: 'token-a-relogin' })).value.records.length, 2)
@@ -185,4 +219,68 @@ test('missing environment, denied network, bad key, auth outage and RLS are dist
     globalThis.fetch = previousFetch
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY = configured
   }
+})
+
+test('feedback accepts only explicit HTTPS URLs without credentials', () => {
+  for (const url of [undefined, '', 'not a URL', 'javascript:alert(1)', 'http://example.invalid', 'https://user:pass@example.invalid']) assert.equal(getFeedbackUrl(url), null)
+  assert.equal(getFeedbackUrl(' https://example.invalid/form '), 'https://example.invalid/form')
+})
+
+test('recovery links and Japanese email errors do not disclose provider payloads', () => {
+  assert.equal(isPasswordRecoveryLocation({ search: '?recovery=1', hash: '' }), true)
+  assert.equal(isPasswordRecoveryLocation({ search: '', hash: '#type=recovery&access_token=do-not-display' }), true)
+  assert.equal(isPasswordRecoveryLocation({ search: '', hash: '#type=signup' }), false)
+  assert.equal(hasAuthRedirectError({ hash: '#error=access_denied&error_code=otp_expired' }), true)
+  assert.match(authErrorMessage({ code: 'email_address_not_authorized' }), /SMTP/)
+  assert.match(authErrorMessage({ message: 'Email address not authorized' }), /SMTP/)
+  assert.match(authErrorMessage({ code: 'over_email_send_rate_limit', status: 429 }), /回数制限/)
+  assert.match(authErrorMessage({ message: 'Error sending recovery email' }), /SMTP/)
+  assert.match(authErrorMessage({ code: 'otp_expired' }), /期限切れ/)
+  assert.match(authErrorMessage({ message: 'Failed to fetch', status: 0 }), /接続できません/)
+  assert.doesNotMatch(authErrorMessage({ message: 'unknown error with sensitive-provider-payload' }), /sensitive-provider-payload/)
+})
+
+test('export paginates even when the Supabase response limit is below the requested size', async () => {
+  const previousFetch = globalThis.fetch
+  const offsets = []
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(input)
+      if (url.pathname.endsWith('/user')) return Response.json({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa' })
+      assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer token-a')
+      assert.equal(url.searchParams.get('user_id'), 'eq.aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa')
+      if (url.pathname.endsWith('/habits')) return Response.json([])
+      const offset = Number(url.searchParams.get('offset'))
+      offsets.push(offset)
+      // Simulate a smaller database row limit, without a real DB write.
+      return Response.json(Array.from({ length: Math.min(2, 5 - offset) }, (_, index) => ({ id: String(offset + index), habit_id: 'habit-a', date: '2026-10-06', completed: true })))
+    }
+    const exported = await invoke(exportApi)
+    assert.equal(exported.code, 200)
+    assert.equal(exported.value.records.length, 5)
+    assert.deepEqual(offsets, [0, 2, 4, 5])
+  } finally { globalThis.fetch = previousFetch }
+})
+
+test('reset deletes only the authenticated owner habits once and relies on the existing cascade', async () => {
+  const previousFetch = globalThis.fetch
+  const calls = []
+  let fail = false
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(input)
+      if (url.pathname.endsWith('/user')) return Response.json({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa' })
+      assert.equal(init.method, 'DELETE')
+      assert.equal(url.pathname, '/rest/v1/habits')
+      assert.equal(url.searchParams.get('user_id'), 'eq.aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa')
+      assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer token-a')
+      calls.push(url.pathname)
+      return new Response(null, { status: fail ? 503 : 204 })
+    }
+    assert.equal((await invoke(dataApi, { method: 'DELETE', body: { user_id: 'other-user' } })).code, 204)
+    assert.deepEqual(calls, ['/rest/v1/habits'])
+    fail = true
+    assert.equal((await invoke(dataApi, { method: 'DELETE' })).code, 500)
+    assert.equal(calls.length, 2)
+  } finally { globalThis.fetch = previousFetch }
 })

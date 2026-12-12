@@ -1,6 +1,8 @@
-import type { Session } from '@supabase/supabase-js'
+import type { AuthChangeEvent, Session } from '@supabase/supabase-js'
 import type { Habit, HabitRecord } from './types'
+import type { HabitExport } from './pilot'
 import { supabase, supabaseConfigError } from './supabase'
+import { authErrorMessage } from './authMessages'
 
 const SESSION_KEY = 'habit-helper-auth-session-v1'
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -21,17 +23,6 @@ export class ApiRequestError extends Error {
     super(message)
     this.status = status
   }
-}
-
-const authErrorMessage = (error: { message?: string; code?: string; status?: number }) => {
-  const message = String(error.message ?? '').toLowerCase()
-  const code = String(error.code ?? '').toLowerCase()
-  if (message.includes('invalid login credentials') || code === 'invalid_credentials') return 'メールアドレスまたはパスワードが正しくありません'
-  if (message.includes('email not confirmed') || code === 'email_not_confirmed') return '確認メールのリンクを開いてからログインしてください'
-  if (message.includes('user already registered') || code === 'user_already_exists') return 'このメールアドレスはすでに登録されています。ログインしてください'
-  if (message.includes('password') && (message.includes('6') || message.includes('short'))) return 'パスワードは6文字以上で入力してください'
-  if (message.includes('fetch') || message.includes('network') || error.status === 0) return 'Supabaseに接続できません。接続情報とネットワークを確認してください'
-  return error.message || 'Supabase認証に失敗しました'
 }
 
 const getSupabase = () => {
@@ -99,12 +90,12 @@ export const getCurrentAuthSession = async (): Promise<AuthSession | null> => {
   return data.session
 }
 
-export const subscribeToAuthChanges = (onChange: (session: AuthSession | null) => void) => {
+export const subscribeToAuthChanges = (onChange: (session: AuthSession | null, event: AuthChangeEvent) => void) => {
   if (!supabase) return () => undefined
-  const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+  const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
     if (nextSession) saveSession(nextSession)
     else clearSession()
-    onChange(nextSession)
+    onChange(nextSession, event)
   })
   return () => data.subscription.unsubscribe()
 }
@@ -140,6 +131,23 @@ export const signOut = async (session: AuthSession | null) => {
   clearSession()
   if (error) throw new Error(authErrorMessage(error))
 }
+
+export const requestPasswordReset = async (email: string) => {
+  const normalizedEmail = email.trim().toLowerCase()
+  if (!emailPattern.test(normalizedEmail)) throw new Error('正しいメールアドレスを入力してください')
+  const { error } = await getSupabase().auth.resetPasswordForEmail(normalizedEmail, {
+    redirectTo: `${window.location.origin}/?recovery=1`,
+  })
+  if (error) throw new Error(authErrorMessage(error))
+}
+
+export const updateRecoveredPassword = async (password: string) => {
+  if (password.length < 6) throw new Error('パスワードは6文字以上で入力してください')
+  const { error } = await getSupabase().auth.updateUser({ password })
+  if (error) throw new Error(authErrorMessage(error))
+}
+
+export const exportUserData = (session: AuthSession) => request<HabitExport>('/api/export', session)
 
 export const fetchAppData = (session: AuthSession) => request<RemoteAppData>('/api/data', session)
 

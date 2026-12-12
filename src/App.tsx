@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { AuthView } from './components/AuthView'
+import { PasswordRecoveryView } from './components/PasswordRecoveryView'
+import { SettingsView } from './components/SettingsView'
 import { BottomNavigation } from './components/BottomNavigation'
 import { CalendarGrid } from './components/CalendarGrid'
 import { HabitCard } from './components/HabitCard'
 import { HabitForm } from './components/HabitForm'
 import { ProgressRing } from './components/ProgressRing'
-import { ApiRequestError, clearSession, createHabit, deleteHabit as deleteRemoteHabit, deleteRecord, fetchAppData, getCurrentAuthSession, getStoredSession, resetUserData, saveSession, signIn, signOut as signOutRemote, signUp, subscribeToAuthChanges, updateHabit as updateRemoteHabit, updateProfile, upsertRecord } from './api'
+import { ApiRequestError, clearSession, createHabit, deleteHabit as deleteRemoteHabit, deleteRecord, exportUserData, fetchAppData, getCurrentAuthSession, getStoredSession, resetUserData, saveSession, signOut as signOutRemote, subscribeToAuthChanges, updateHabit as updateRemoteHabit, updateProfile, upsertRecord } from './api'
 import type { AuthSession, RemoteAppData } from './api'
+import { initialAuthRedirectError, initialPasswordRecovery } from './supabase'
+import { downloadHabitExport } from './pilot'
+import type { ProfileSettings } from './pilot'
 import type { AppView, FrequencyType, GoalUnit, Habit, HabitRecord } from './types'
 import { countThisMonth, countThisWeek, formatJapaneseDate, formatShortDate, frequencyLabel, getLongestStreak, getMonday, getPeriodCompletionRate, getPeriodProgress, getStreak, getStreakLabel, getStreakUnit, getSuggestedReminderTime, getWeekdayCompletionRates, isDueToday, isScheduledOn, percentage, todayISO, toISODate } from './utils'
 
@@ -111,7 +117,10 @@ function App() {
   const [remoteUser, setRemoteUser] = useState<RemoteAppData['user'] | null>(null)
   const [state, setState] = useState<StoredState | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
-  const [authError, setAuthError] = useState('')
+  const [authInitialized, setAuthInitialized] = useState(false)
+  const [authError, setAuthError] = useState(initialAuthRedirectError ? '認証リンクが無効または期限切れです。新しいメールを送信してください。' : '')
+  const [authMessage, setAuthMessage] = useState('')
+  const [recoveringPassword, setRecoveringPassword] = useState(initialPasswordRecovery)
   const [dataError, setDataError] = useState('')
   const [reloadData, setReloadData] = useState(0)
   const ownerRef = useRef(session?.user.id ?? null)
@@ -148,8 +157,16 @@ function App() {
 
   useEffect(() => {
     let cancelled = false
-    const unsubscribe = subscribeToAuthChanges((nextSession) => {
+    const unsubscribe = subscribeToAuthChanges((nextSession, event) => {
       if (cancelled) return
+      if (event === 'PASSWORD_RECOVERY') {
+        setRecoveringPassword(true)
+        setState(null)
+        setRemoteUser(null)
+        setNoteTarget(null)
+        setCelebration(null)
+        setNotice('')
+      }
       ownerRef.current = nextSession?.user.id ?? null
       setSession(nextSession)
       if (!nextSession) {
@@ -169,6 +186,7 @@ function App() {
         if (!cancelled) setAuthError(error instanceof Error ? error.message : 'Supabaseの接続設定を確認してください')
       })
       .finally(() => {
+        if (!cancelled) setAuthInitialized(true)
         if (!cancelled && !getStoredSession()) setAuthLoading(false)
       })
     return () => {
@@ -178,6 +196,13 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (recoveringPassword) {
+      setState(null)
+      setRemoteUser(null)
+      setDataError('')
+      setAuthLoading(false)
+      return
+    }
     if (!session) {
       setState(null)
       setRemoteUser(null)
@@ -222,7 +247,7 @@ function App() {
         if (!cancelled) setAuthLoading(false)
       })
     return () => { cancelled = true }
-  }, [session, reloadData])
+  }, [session, reloadData, recoveringPassword])
 
   useEffect(() => {
     if (!session || !state || remoteUser?.id !== session.user.id || notificationPermission !== 'granted' || !state.notificationsEnabled) return
@@ -416,7 +441,7 @@ function App() {
   }
 
   const resetDemo = async () => {
-    if (!session || !window.confirm('自分の習慣と達成記録をすべて削除しますか？')) return
+    if (!session || !window.confirm('自分の習慣・達成記録・メモをすべて削除しますか？元には戻せません。必要なら先にダウンロードしてください。メールアドレスとプロフィールは残ります。')) return
     const owner = session.user.id
     try {
       await resetUserData(session)
@@ -455,18 +480,20 @@ function App() {
     setNotice('通知を停止しました')
   }
 
-  const updateDailyGoal = async (value: number) => {
-    if (!session) return
-    const dailyGoal = normalizeDailyGoal(value)
-    setState((current) => current ? { ...current, dailyGoal } : current)
-    try { await updateProfile(session, { dailyGoal }) } catch { setNotice('目標の保存に失敗しました') }
+  const saveProfileSettings = async (values: ProfileSettings) => {
+    if (!session) throw new Error('ログインが必要です')
+    const owner = session.user.id
+    const saved = await updateProfile(session, values)
+    if (ownerRef.current !== owner) throw new Error('アカウントが変わったため保存結果の表示を中止しました')
+    setState((current) => current ? { ...current, displayName: String(saved.name ?? values.displayName), dailyGoal: normalizeDailyGoal(saved.daily_goal ?? values.dailyGoal) } : current)
   }
 
-  const updateDisplayName = async (value: string) => {
-    if (!session) return
-    const displayName = value.slice(0, 20)
-    setState((current) => current ? { ...current, displayName } : current)
-    try { await updateProfile(session, { displayName }) } catch { setNotice('表示名の保存に失敗しました') }
+  const exportMyData = async () => {
+    if (!session) throw new Error('ログインが必要です')
+    const owner = session.user.id
+    const data = await exportUserData(session)
+    if (ownerRef.current !== owner) throw new Error('アカウントが変わったためダウンロードを中止しました')
+    downloadHabitExport(data, todayISO())
   }
 
   const updateAiReflection = async (enabled: boolean) => {
@@ -510,10 +537,22 @@ function App() {
     }
   }
 
+  const leavePasswordRecovery = async (completed = false) => {
+    await signOut()
+    const url = new URL(window.location.href)
+    url.searchParams.delete('recovery')
+    url.hash = ''
+    window.history.replaceState(null, '', url.pathname + url.search)
+    setRecoveringPassword(false)
+    setAuthError('')
+    setAuthMessage(completed ? 'パスワードを変更しました。新しいパスワードでログインしてください。' : '')
+  }
+
+  if (recoveringPassword) return <PasswordRecoveryView checking={!authInitialized} ready={authInitialized && !!session && !initialAuthRedirectError} onComplete={() => leavePasswordRecovery(true)} onBack={() => leavePasswordRecovery()} />
   if (authLoading) return <LoadingScreen />
   if (session && remoteUser && remoteUser.id !== session.user.id) return <LoadingScreen />
   if (session && dataError) return <div className="auth-shell"><div className="auth-card"><span className="brand-mark">hh</span><h1>データを読み込めません</h1><p className="form-error" role="alert">{dataError}</p><div className="form-actions"><button className="button button--primary" onClick={() => setReloadData((value) => value + 1)}>再読み込み</button><button className="button button--ghost" onClick={signOut}>ログアウト</button></div></div></div>
-  if (!session || !state || !remoteUser) return <AuthView initialError={authError} onAuthenticated={(nextSession) => { ownerRef.current = nextSession.user.id; saveSession(nextSession); setAuthError(''); setSession(nextSession) }} />
+  if (!session || !state || !remoteUser) return <AuthView initialError={authError} initialMessage={authMessage} onAuthenticated={(nextSession) => { ownerRef.current = nextSession.user.id; saveSession(nextSession); setAuthError(''); setAuthMessage(''); setSession(nextSession) }} />
 
   const selectedHabit = habits.find((habit) => habit.id === selectedHabitId)
   const editingHabit = habits.find((habit) => habit.id === editingHabitId)
@@ -553,7 +592,7 @@ function App() {
         {activeView === 'stats' && <StatsView habits={habits} records={records} aiReflectionEnabled={state.aiReflectionEnabled} />}
         {activeView === 'create' && <PageFrame eyebrow={editingHabit ? 'EDIT HABIT' : 'NEW HABIT'} title={editingHabit ? '習慣を整える' : '新しい習慣をつくる'} description={editingHabit ? '今のあなたに合うように、いつでも調整できます。' : '続けたいことをひとつだけ。小さく始めるのがコツです。'}><HabitForm initialHabit={editingHabit} records={records} submitting={savingHabit} onSubmit={saveHabit} onCancel={() => editingHabit ? openDetail(editingHabit.id) : navigate('home')} /></PageFrame>}
         {activeView === 'detail' && selectedHabit && <DetailView habit={selectedHabit} records={records} savingRecords={savingRecords} onBack={() => navigate('habits')} onToggle={() => toggleCompletion(selectedHabit.id)} onToggleDate={(date) => toggleCompletion(selectedHabit.id, date)} onEdit={() => { setEditingHabitId(selectedHabit.id); setActiveView('create') }} onEditNote={(record) => openNoteEditor(selectedHabit.id, record.completedDate, record.note ?? '')} onDelete={() => deleteHabit(selectedHabit.id)} />}
-        {activeView === 'settings' && <SettingsView displayName={state.displayName} email={remoteUser.email} onDisplayNameChange={updateDisplayName} onReset={resetDemo} onSignOut={signOut} dailyGoal={state.dailyGoal} onDailyGoalChange={updateDailyGoal} notificationsEnabled={state.notificationsEnabled} aiReflectionEnabled={state.aiReflectionEnabled} notificationPermission={notificationPermission} onEnableNotifications={enableNotifications} onDisableNotifications={disableNotifications} onTestNotification={sendTestNotification} onAiReflectionChange={updateAiReflection} />}
+        {activeView === 'settings' && <SettingsView key={session.user.id} displayName={state.displayName} email={remoteUser.email} onSaveProfile={saveProfileSettings} onExport={exportMyData} onReset={resetDemo} onSignOut={signOut} dailyGoal={state.dailyGoal} notificationsEnabled={state.notificationsEnabled} aiReflectionEnabled={state.aiReflectionEnabled} notificationPermission={notificationPermission} onEnableNotifications={enableNotifications} onDisableNotifications={disableNotifications} onTestNotification={sendTestNotification} onAiReflectionChange={updateAiReflection} />}
 
         <BottomNavigation activeView={activeView} onNavigate={navigate} />
         {celebration && <CelebrationOverlay celebration={celebration} />}
@@ -601,6 +640,7 @@ function HomeView({ habits, allHabits, records, savingRecords, completedToday, d
 
     <section className="section-block today-section">
       <div className="section-heading"><div><span className="eyebrow">FOR TODAY</span><h2>今日の習慣</h2><p className="today-progress" role="status">今日 {completedToday} / {habits.length} 達成{allDone ? ' ✓ すべて完了' : ''}</p></div><div className="today-section__actions"><button className="button button--primary button--small" onClick={onAdd}><span aria-hidden="true">＋</span> 習慣を追加</button><button className="text-button" onClick={onViewAll}>すべて見る <span aria-hidden="true">→</span></button></div></div>
+      {allHabits.length === 0 && <section className="getting-started" aria-label="初めての使い方"><h3>まずは習慣を1つ</h3><ol><li>「習慣を追加」から、続けたいことを1つ作ります。</li><li>できた日は「完了」で記録。メモは任意で、詳細画面から追加できます。</li><li>通知は任意です。アプリを開いている間だけ動き、許可しなくても利用できます。</li></ol></section>}
       <div className="habit-stack">
         {habits.length === 0 ? <div className="empty-state"><h3>{allHabits.length ? '今日対象の習慣はありません' : '今日の習慣はまだありません'}</h3><p>{allHabits.length ? '実行曜日や週・月の目標に応じて、必要な習慣がここに表示されます。' : '習慣を追加して、小さく始めましょう。'}</p><button className="button button--primary" onClick={allHabits.length ? onViewAll : onAdd}>{allHabits.length ? 'すべての習慣を見る' : '習慣を追加'}</button></div> : habits.map((habit) => <HabitCard key={habit.id} habit={habit} records={records} saving={savingRecords.includes(`${habit.id}:${todayISO()}`)} completed={records.some((record) => record.habitId === habit.id && record.completedDate === todayISO())} onToggle={() => onToggle(habit.id)} onOpen={() => onOpen(habit.id)} onEdit={() => onEdit(habit.id)} onDelete={() => onDelete(habit.id)} />)}
       </div>
@@ -651,7 +691,7 @@ function StatsView({ habits, records, aiReflectionEnabled }: { habits: Habit[]; 
     </div>
     <section className="stats-compare-card"><div><span className="eyebrow">WEEKLY CHECK</span><h2>今週のペース</h2><p>今週 {insights.weekProgress.completed}/{insights.weekProgress.target}達成 · 先週 {insights.previousWeekProgress.completed}/{insights.previousWeekProgress.target}</p></div><strong className={difference >= 0 ? 'is-up' : 'is-down'}>{difference >= 0 ? '↗' : '↘'} {Math.abs(difference)}pt</strong></section>
     <section className="achievement-section"><div className="achievement-section__header"><div><span className="eyebrow">LEVEL & ACHIEVEMENTS</span><h2>続けるほど育つ</h2></div><div className="level-badge"><span>LEVEL</span><strong>{insights.levelName}</strong><small>{insights.totalCompletions}回記録</small></div></div><div className="achievement-list">{achievements.map((achievement) => <div className={`achievement-item ${achievement.unlocked ? 'is-unlocked' : ''}`} key={achievement.title}><span className="achievement-item__icon">{achievement.unlocked ? achievement.icon : '🔒'}</span><span><strong>{achievement.title}</strong><small>{achievement.detail}</small></span><b>{achievement.unlocked ? '解除済み' : '未解除'}</b></div>)}</div></section>
-    {aiReflectionEnabled && <section className="ai-reflection-card"><div className="ai-reflection-card__icon">✦</div><div><span className="eyebrow">AI REFLECTION</span><h2>記録からの振り返り</h2><p>{reflectionBody}</p><small>設定からいつでもON/OFFを切り替えられます。</small></div></section>}
+    {aiReflectionEnabled && <section className="ai-reflection-card"><div className="ai-reflection-card__icon">✦</div><div><span className="eyebrow">AUTO REFLECTION</span><h2>自動振り返り</h2><p>{reflectionBody}</p><small>ブラウザ内のルールに基づく集計です。生成AIではなく、外部AIへの送信はありません。設定からON/OFFを切り替えられます。</small></div></section>}
   </PageFrame>
 }
 
@@ -689,65 +729,8 @@ function Stat({ label, value, accent }: { label: string; value: string; accent: 
   return <div className={`stat-card stat-card--${accent}`}><span>{label}</span><strong>{value}</strong></div>
 }
 
-type SettingsViewProps = {
-  displayName: string
-  email: string
-  onDisplayNameChange: (value: string) => void
-  onReset: () => void
-  onSignOut: () => void
-  dailyGoal: number
-  onDailyGoalChange: (value: number) => void
-  notificationsEnabled: boolean
-  aiReflectionEnabled: boolean
-  notificationPermission: NotificationPermission
-  onEnableNotifications: () => void
-  onDisableNotifications: () => void
-  onTestNotification: () => void
-  onAiReflectionChange: (enabled: boolean) => void
-}
-
-function SettingsView({ displayName, email, onDisplayNameChange, onReset, onSignOut, dailyGoal, onDailyGoalChange, notificationsEnabled, aiReflectionEnabled, notificationPermission, onEnableNotifications, onDisableNotifications, onTestNotification, onAiReflectionChange }: SettingsViewProps) {
-  const notificationDescription = notificationPermission === 'unsupported'
-    ? 'このブラウザは通知に対応していません。'
-    : notificationPermission === 'denied'
-      ? '通知がブロックされています。ブラウザの設定から許可してください。'
-      : notificationsEnabled
-        ? '習慣ごとに設定した時間に通知します。'
-        : '通知を許可すると、習慣の時間にお知らせします。'
-
-  return <PageFrame eyebrow="PREFERENCES" title="設定" description="Habit Helperをあなたのペースに合わせて整えます。"><div className="settings-card"><div className="settings-profile"><span className="profile-avatar profile-avatar--large">{displayName.slice(0, 1)}</span><div><strong>{displayName}さん</strong><span>{email}</span></div><span className="settings-status">クラウド保存中</span></div><div className="settings-row settings-row--name"><div><strong>表示名</strong><span>ホーム画面の挨拶に表示する名前です。</span></div><input className="name-input" type="text" value={displayName} maxLength={20} aria-label="表示名" onChange={(event) => onDisplayNameChange(event.target.value)} /></div><div className="settings-row"><div><strong>データについて</strong><span>習慣・記録・メモはログイン中のアカウントに保存されます。</span></div><span className="settings-row__arrow">›</span></div><div className="settings-row settings-row--goal"><div><strong>今日のリズムの目標</strong><span>進捗リングに表示する、1日の目標習慣数です。</span></div><label className="goal-control"><input className="goal-input" type="number" min="1" max="20" value={dailyGoal} onChange={(event) => onDailyGoalChange(Number(event.target.value))} /><span>習慣</span></label></div><div className="settings-row settings-row--notifications"><div><strong>習慣の通知</strong><span>{notificationDescription}</span></div><div className="notification-actions">{notificationsEnabled && notificationPermission === 'granted' ? <><button className="button button--ghost button--small" onClick={onDisableNotifications}>通知を停止</button><button className="button button--secondary button--small" onClick={onTestNotification}>テスト通知</button></> : <button className="button button--primary button--small" onClick={onEnableNotifications} disabled={notificationPermission === 'unsupported'}>通知を有効にする</button>}</div></div><p className="notification-note">通知はこの端末のブラウザ上で、アプリを開いている間に動作します。習慣ごとの時刻は習慣の編集画面から変更できます。通知時刻を過ぎても未完了の場合は、1時間おきに最大3回再通知します。</p><div className="settings-row settings-row--ai"><div><strong>AIによる振り返り</strong><span>記録データから達成率や曜日別の傾向を自動分析します。</span></div><label className="switch-control"><input type="checkbox" checked={aiReflectionEnabled} onChange={(event) => onAiReflectionChange(event.target.checked)} /><span className="switch-control__track" aria-hidden="true"><span /></span><span className="sr-only">AIによる振り返りを有効にする</span></label></div><div className="settings-row"><div><strong>ログイン中のアカウント</strong><span>{email}</span></div><button className="button button--ghost button--small" onClick={onSignOut}>ログアウト</button></div><button className="reset-button" onClick={onReset}>自分のデータをリセット</button></div></PageFrame>
-}
-
 function LoadingScreen() {
   return <div className="auth-shell"><div className="auth-card auth-card--loading"><span className="brand-mark">hh</span><h1>Habit Helper</h1><p>ログイン情報を確認しています…</p></div></div>
-}
-
-function AuthView({ initialError, onAuthenticated }: { initialError: string; onAuthenticated: (session: AuthSession) => void }) {
-  const [mode, setMode] = useState<'login' | 'signup'>('login')
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState(initialError)
-  const [message, setMessage] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setError('')
-    setMessage('')
-    setSubmitting(true)
-    try {
-      const result = mode === 'login' ? await signIn(email, password) : await signUp(email, password, name)
-      if (result?.access_token) onAuthenticated(result)
-      else setMessage('確認メールを送信しました。メール内のリンクを開いてからログインしてください。')
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : '認証に失敗しました')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return <div className="auth-shell"><div className="auth-card"><div className="auth-brand"><span className="brand-mark">hh</span><strong>Habit Helper</strong></div><span className="eyebrow">YOUR PRIVATE RHYTHM</span><h1>{mode === 'login' ? 'おかえりなさい。' : '習慣を始めよう。'}</h1><p className="auth-card__description">ログインすると、習慣・達成記録・メモをあなたのアカウントだけに保存できます。</p><form onSubmit={submit}>{mode === 'signup' && <label className="auth-field"><span>表示名</span><input type="text" value={name} maxLength={20} autoComplete="name" placeholder="例：さき" onChange={(event) => setName(event.target.value)} /></label>}<label className="auth-field"><span>メールアドレス</span><input type="email" required value={email} autoComplete="email" placeholder="you@example.com" onChange={(event) => setEmail(event.target.value)} /></label><label className="auth-field"><span>パスワード</span><input type="password" required minLength={6} value={password} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} placeholder="6文字以上" onChange={(event) => setPassword(event.target.value)} /></label>{error && <p className="auth-error" role="alert">{error}</p>}{message && <p className="auth-message" role="status">{message}</p>}<button className="button button--primary auth-submit" type="submit" disabled={submitting}>{submitting ? '処理中…' : mode === 'login' ? 'ログインする' : 'アカウントを作成'} <span aria-hidden="true">→</span></button></form><button className="auth-switch" type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setMessage('') }}>{mode === 'login' ? 'アカウントを作成する' : 'ログイン画面に戻る'}</button><p className="auth-footnote">データはアカウント単位で分離され、他のユーザーからは見えません。</p></div></div>
 }
 
 function EmptyHabits({ onAdd }: { onAdd: () => void }) {

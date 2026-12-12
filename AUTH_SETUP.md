@@ -1,5 +1,7 @@
 # 認証・ユーザー別データ分離の設定
 
+少人数テストの公開前チェック、パスワード再設定・SMTP・Redirect URLs、アカウント削除の受付手順は [PILOT_GUIDE.md](PILOT_GUIDE.md) を参照してください。静的なdistだけでなくAPIが動く公開先が必要です。
+
 1. Supabaseでプロジェクトを作成します。
 2. Authだけを確認する間は、SQL Editorで`supabase/schema.sql`を実行しません。
 3. Supabase AuthのEmail設定を確認します。メール確認を有効にする場合、登録後に確認メールが届きます。

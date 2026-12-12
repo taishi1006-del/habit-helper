@@ -14,7 +14,7 @@ export default defineConfig({
       server.middlewares.use(async (req, res, next) => {
         const url = new URL(req.url ?? '/', 'http://localhost')
         if (!url.pathname.startsWith('/api/')) return next()
-        const match = url.pathname.match(/^\/api\/(data|habits|records|profile)(?:\/([^/]+))?\/?$/)
+        const match = url.pathname.match(/^\/api\/(data|habits|records|profile|export)(?:\/([^/]+))?\/?$/)
         if (!match || (match[2] && match[1] !== 'habits')) {
           res.statusCode = 404
           res.setHeader('Content-Type', 'application/json')
@@ -41,6 +41,7 @@ export default defineConfig({
           const path = match[2] ? '/api/habits/[id].ts' : `/api/${match[1]}.ts`
           const module = await server.ssrLoadModule(path)
           const response = {
+            setHeader(name: string, value: string) { res.setHeader(name, value) },
             status(code: number) { res.statusCode = code; return response },
             json(value: unknown) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)) },
             end() { res.end() },

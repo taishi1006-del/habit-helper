@@ -1,4 +1,9 @@
 import { createClient } from '@supabase/supabase-js'
+import { hasAuthRedirectError, isPasswordRecoveryLocation } from './pilot'
+
+// Capture before the SDK consumes/clears the callback hash.
+export const initialPasswordRecovery = isPasswordRecoveryLocation(window.location)
+export const initialAuthRedirectError = hasAuthRedirectError(window.location)
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()

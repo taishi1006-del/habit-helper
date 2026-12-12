@@ -198,7 +198,7 @@ export function HabitForm({ initialHabit, records, onSubmit, onCancel, submittin
         <div className="reminder-toggle-row">
           <div>
             <span className="form-label">習慣のリマインダー</span>
-            <span className="form-hint">設定した時間にブラウザからお知らせします。</span>
+            <span className="form-hint">アプリを開いている間だけ、設定時刻にお知らせします（任意）。</span>
           </div>
           <label className="switch-control">
             <input type="checkbox" checked={reminderEnabled} onChange={(event) => setReminderEnabled(event.target.checked)} />
@@ -212,7 +212,7 @@ export function HabitForm({ initialHabit, records, onSubmit, onCancel, submittin
         </div>
         <label className="smart-reminder-row"><input type="checkbox" checked={smartReminder} disabled={!reminderEnabled} onChange={(event) => setSmartReminder(event.target.checked)} /><span><strong>スマート通知</strong><small>最近よく達成する時間帯を参考に通知します。</small></span></label>
         {suggestedReminderTime && <button type="button" className="suggested-time-button" onClick={() => setReminderTime(suggestedReminderTime)}>最近は {suggestedReminderTime} 頃に達成しています。通知時刻に設定</button>}
-        <p className="form-hint">アプリを開いている間に通知されます。まず設定画面で通知を許可してください。</p>
+        <p className="form-hint">通知を使う場合だけ、設定画面で許可してください。閉じた状態のバックグラウンド通知には対応していません。通知なしでも記録できます。</p>
       </div>
       </div>}
 
