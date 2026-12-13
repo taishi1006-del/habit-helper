@@ -28,24 +28,75 @@ export class ApiError extends Error {
   }
 }
 
-const authConfig = () => {
-  const url = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim()
-  const anonKey = process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
-  if (!url || !anonKey) {
-    const missing = [!url ? 'VITE_SUPABASE_URL' : '', !anonKey ? 'VITE_SUPABASE_PUBLISHABLE_KEY' : ''].filter(Boolean).join(' / ')
-    throw new ApiError(500, `Supabase接続設定がありません。${missing}を設定し、開発サーバーを再起動してください。サーバー専用のSUPABASE_URL / SUPABASE_PUBLISHABLE_KEYでも設定できます。`, 'SUPABASE_ENV_MISSING')
-  }
-  return { url: url.replace(/\/$/, ''), anonKey }
+type AuthConfig = {
+  url: string
+  anonKey: string
+  urlVariable: string
+  keyVariable: string
 }
 
-const connectionError = (error: unknown, operation: string) => {
+const safeEnv = (...names: string[]) => {
+  for (const name of names) {
+    const value = process.env[name]?.trim()
+    if (value) return { name, value }
+  }
+  return null
+}
+
+const normalizeSupabaseUrl = (value: string) => {
+  let candidate = value.trim()
+  if ((candidate.startsWith('"') && candidate.endsWith('"')) || (candidate.startsWith("'") && candidate.endsWith("'"))) {
+    candidate = candidate.slice(1, -1).trim()
+  }
+  try {
+    const parsed = new URL(candidate)
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) return null
+    if (parsed.pathname.replace(/\/+$/, '')) return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+const configMeta = (urlVariable: string | null, urlFormat: 'valid' | 'invalid' | 'missing', keyVariable: string | null, keyPresent: boolean) => ({
+  urlVariable,
+  urlFormat,
+  keyVariable,
+  keyPresent,
+})
+
+const authConfig = (): AuthConfig => {
+  const urlEntry = safeEnv('SUPABASE_URL', 'VITE_SUPABASE_URL')
+  const keyEntry = safeEnv('SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_ANON_KEY', 'VITE_SUPABASE_PUBLISHABLE_KEY')
+  const url = urlEntry ? normalizeSupabaseUrl(urlEntry.value) : null
+  if (!url || !keyEntry) {
+    const urlFormat = !urlEntry ? 'missing' : url ? 'valid' : 'invalid'
+    console.error('[Supabase config]', configMeta(urlEntry?.name ?? null, urlFormat, keyEntry?.name ?? null, Boolean(keyEntry)))
+    const missing = [!urlEntry ? 'VITE_SUPABASE_URL' : '', !keyEntry ? 'VITE_SUPABASE_PUBLISHABLE_KEY' : ''].filter(Boolean).join(' / ')
+    if (urlEntry && !url) throw new ApiError(500, 'Supabase URLの形式が正しくありません。Project URLを確認してください。', 'SUPABASE_URL_INVALID')
+    throw new ApiError(500, `Supabase接続設定がありません。${missing}を設定し、開発サーバーを再起動してください。サーバー専用のSUPABASE_URL / SUPABASE_PUBLISHABLE_KEYでも設定できます。`, 'SUPABASE_ENV_MISSING')
+  }
+  return { url, anonKey: keyEntry.value, urlVariable: urlEntry?.name ?? 'unknown', keyVariable: keyEntry.name }
+}
+
+const connectionError = (error: unknown, operation: string, config: AuthConfig) => {
   const cause = error instanceof Error ? error.cause as { code?: unknown; errors?: { code?: unknown }[] } | undefined : undefined
   // Report only known transport codes, never URLs, keys, headers or tokens.
   const allowed = new Set(['EACCES', 'EPERM', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT'])
   const codes = [...new Set([cause?.code, ...(cause?.errors?.map((item) => item.code) ?? [])].filter((value): value is string => typeof value === 'string' && allowed.has(value)))]
   const denied = codes.some((code) => code === 'EACCES' || code === 'EPERM')
   const category = denied ? 'SUPABASE_NETWORK_DENIED' : 'SUPABASE_NETWORK_ERROR'
-  console.error('[Supabase connection]', { operation, code: category, transportCodes: codes })
+  const errorName = error instanceof Error ? error.name : typeof error
+  const errorCategory = codes.includes('ENOTFOUND') || codes.includes('EAI_AGAIN') ? 'dns' : codes.includes('ETIMEDOUT') || codes.includes('UND_ERR_CONNECT_TIMEOUT') ? 'timeout' : codes.includes('ECONNREFUSED') || codes.includes('ECONNRESET') ? 'connection' : denied ? 'denied' : 'unknown'
+  console.error('[Supabase connection]', {
+    operation,
+    stage: 'connect',
+    code: category,
+    errorName,
+    errorCategory,
+    transportCodes: codes,
+    ...configMeta(config.urlVariable, 'valid', config.keyVariable, true),
+  })
   const hint = denied
     ? 'APIサーバーの外部通信が拒否されています。サーバーの実行環境に通信許可があるか確認してください。'
     : 'APIサーバーのネットワーク接続とSupabase URLを確認してください。'
@@ -61,7 +112,8 @@ const getAuthorization = (req: ApiRequest) => {
 }
 
 export async function requireUser(req: ApiRequest, res: ApiResponse) {
-  const { url, anonKey } = authConfig()
+  const config = authConfig()
+  const { url, anonKey } = config
   const authorization = getAuthorization(req)
   if (!authorization?.startsWith('Bearer ')) throw new ApiError(401, 'ログインが必要です')
 
@@ -74,9 +126,10 @@ export async function requireUser(req: ApiRequest, res: ApiResponse) {
       },
     })
   } catch (error) {
-    throw connectionError(error, 'auth.user')
+    throw connectionError(error, 'auth.user', config)
   }
   const payload = await response.json().catch(() => null) as Record<string, any> | null
+  if (!response.ok) console.error('[Supabase response]', { operation: 'auth.user', stage: 'http', status: response.status, body: payload ? 'json' : 'invalid_json' })
   if (!response.ok) {
     if (invalidApiKey(payload)) throw keyError()
     if (response.status === 401 || response.status === 403) throw new ApiError(401, 'ログインセッションが無効です', 'SESSION_INVALID')
@@ -90,7 +143,8 @@ export async function requireUser(req: ApiRequest, res: ApiResponse) {
 }
 
 export async function supabaseAuthRequest(path: string, body: unknown) {
-  const { url, anonKey } = authConfig()
+  const config = authConfig()
+  const { url, anonKey } = config
   let response: Response
   try {
     response = await fetch(`${url}/auth/v1/${path}`, {
@@ -99,9 +153,10 @@ export async function supabaseAuthRequest(path: string, body: unknown) {
       body: JSON.stringify(body),
     })
   } catch (error) {
-    throw connectionError(error, 'auth.request')
+    throw connectionError(error, 'auth.request', config)
   }
   const payload = await response.json().catch(() => ({})) as Record<string, any>
+  if (!response.ok) console.error('[Supabase response]', { operation: 'auth.request', stage: 'http', status: response.status, body: payload ? 'json' : 'invalid_json' })
   if (!response.ok) {
     const code = String(payload.error ?? payload.code ?? '')
     const message = payload.error_description ?? payload.msg ?? payload.message
@@ -117,7 +172,8 @@ export async function supabaseAuthRequest(path: string, body: unknown) {
 }
 
 export async function dbRequest(path: string, init: RequestInit = {}, accessToken: string) {
-  const { url, anonKey } = authConfig()
+  const config = authConfig()
+  const { url, anonKey } = config
   const headers = new Headers(init.headers)
   headers.set('apikey', anonKey)
   headers.set('Authorization', `Bearer ${accessToken}`)
@@ -125,7 +181,7 @@ export async function dbRequest(path: string, init: RequestInit = {}, accessToke
   try {
     return await fetch(`${url}/rest/v1/${path}`, { ...init, headers })
   } catch (error) {
-    throw connectionError(error, 'database.request')
+    throw connectionError(error, 'database.request', config)
   }
 }
 

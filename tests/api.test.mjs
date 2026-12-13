@@ -19,7 +19,7 @@ const { default: exportApi } = await import('../api/export.ts')
 const { default: profileApi } = await import('../api/profile.ts')
 const { authErrorMessage } = await import('../src/authMessages.ts')
 const { getFeedbackUrl, hasAuthRedirectError, isPasswordRecoveryLocation } = await import('../src/pilot.ts')
-const { habitPayload, isValidDate } = await import('../api/_shared.ts')
+const { habitPayload, isValidDate, requireUser } = await import('../api/_shared.ts')
 
 const originalFetch = globalThis.fetch
 const names = ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_ANON_KEY', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY']
@@ -218,6 +218,66 @@ test('missing environment, denied network, bad key, auth outage and RLS are dist
   } finally {
     globalThis.fetch = previousFetch
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY = configured
+  }
+})
+
+test('Supabase URL diagnostics separate normalization, URL parsing, and transport failure without secrets', async () => {
+  const previousFetch = globalThis.fetch
+  const previousError = console.error
+  const previousUrl = process.env.SUPABASE_URL
+  const previousKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+  const logs = []
+  try {
+    console.error = (...args) => logs.push(args)
+    process.env.SUPABASE_URL = 'https://test-project.supabase.co'
+    delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+    let missingKeyError
+    try { await requireUser({ headers: { authorization: 'Bearer token-a' } }, {}) } catch (error) { missingKeyError = error }
+    assert.equal(missingKeyError.code, 'SUPABASE_ENV_MISSING')
+    assert.deepEqual(logs.at(-1)[1], {
+      urlVariable: 'SUPABASE_URL',
+      urlFormat: 'valid',
+      keyVariable: null,
+      keyPresent: false,
+    })
+
+    logs.length = 0
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY = previousKey
+    process.env.SUPABASE_URL = '"https://test-project.supabase.co/"'
+    globalThis.fetch = async (input) => {
+      assert.equal(String(input), 'https://test-project.supabase.co/auth/v1/user')
+      return Response.json({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa' })
+    }
+    const user = await requireUser({ headers: { authorization: 'Bearer token-a' } }, {})
+    assert.equal(user.id, 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa')
+    assert.equal(logs.length, 0)
+
+    process.env.SUPABASE_URL = 'not a URL'
+    let invalidUrlError
+    try { await requireUser({ headers: { authorization: 'Bearer token-a' } }, {}) } catch (error) { invalidUrlError = error }
+    assert.equal(invalidUrlError.code, 'SUPABASE_URL_INVALID')
+    assert.equal(logs.at(-1)[0], '[Supabase config]')
+    assert.doesNotMatch(JSON.stringify(logs.at(-1)), /test-project|sb_publishable|Bearer|token-a/)
+
+    process.env.SUPABASE_URL = 'https://test-project.supabase.co'
+    globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause: { code: 'ETIMEDOUT', request: { authorization: 'sensitive-test-value' } } }) }
+    let networkError
+    try { await requireUser({ headers: { authorization: 'Bearer token-a' } }, {}) } catch (error) { networkError = error }
+    assert.equal(networkError.code, 'SUPABASE_NETWORK_ERROR')
+    const connectionLog = logs.at(-1)
+    assert.equal(connectionLog[0], '[Supabase connection]')
+    assert.equal(connectionLog[1].stage, 'connect')
+    assert.equal(connectionLog[1].errorCategory, 'timeout')
+    assert.equal(connectionLog[1].urlFormat, 'valid')
+    assert.equal(connectionLog[1].keyPresent, true)
+    assert.doesNotMatch(JSON.stringify(connectionLog), /test-project|sb_publishable|Bearer|token-a|sensitive-test-value/)
+  } finally {
+    console.error = previousError
+    globalThis.fetch = previousFetch
+    if (previousUrl === undefined) delete process.env.SUPABASE_URL
+    else process.env.SUPABASE_URL = previousUrl
+    if (previousKey === undefined) delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+    else process.env.VITE_SUPABASE_PUBLISHABLE_KEY = previousKey
   }
 })
 
