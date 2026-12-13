@@ -253,6 +253,8 @@ test('Supabase URL diagnostics separate normalization, URL parsing, and transpor
     assert.equal(logs.length, 0)
 
     process.env.SUPABASE_URL = 'not a URL'
+    const anonymous = await invoke(dataApi, { token: null })
+    assert.equal(anonymous.code, 401)
     let invalidUrlError
     try { await requireUser({ headers: { authorization: 'Bearer token-a' } }, {}) } catch (error) { invalidUrlError = error }
     assert.equal(invalidUrlError.code, 'SUPABASE_URL_INVALID')

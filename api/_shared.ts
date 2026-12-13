@@ -112,10 +112,10 @@ const getAuthorization = (req: ApiRequest) => {
 }
 
 export async function requireUser(req: ApiRequest, res: ApiResponse) {
-  const config = authConfig()
-  const { url, anonKey } = config
   const authorization = getAuthorization(req)
   if (!authorization?.startsWith('Bearer ')) throw new ApiError(401, 'ログインが必要です')
+  const config = authConfig()
+  const { url, anonKey } = config
 
   let response: Response
   try {
